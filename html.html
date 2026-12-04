@@ -32,7 +32,6 @@
   .fill.full { background:var(--bad); }
   .controls { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
   button { padding:12px 18px; border:0; border-radius:10px; font-size:16px; font-weight:600; cursor:pointer; color:#fff; }
-  button:disabled { opacity:.45; cursor:not-allowed; }
   .start { background:var(--ok); } .stop { background:var(--bad); }
   .mode { background:var(--blue); } .mode.off { background:var(--muted); }
   .note { color:var(--muted); font-size:13px; margin-top:10px; }
@@ -83,21 +82,21 @@
     <div id="log"></div>
   </div>
 
-  <details>
+  <details id="cfgBox">
     <summary>Pengaturan koneksi</summary>
     <div class="cfg">
       <label>Broker URL (WebSocket Secure)
-        <input id="cUrl" value="wss://broker.emqx.io:8084/mqtt"></label>
+        <input id="cUrl"></label>
       <label>Topic base (harus sama dengan di ESP32)
-        <input id="cBase" value="seno/dispenser01"></label>
-      <label>Username (opsional)
+        <input id="cBase"></label>
+      <label>Username
         <input id="cUser"></label>
-      <label>Password (opsional)
-        <input id="cPass" type="password"></label>
+      <label>Password
+        <input id="cPass" type="password" placeholder="isi password user dashboard"></label>
       <label>Jarak gelas kosong (cm), untuk hitung bar level
-        <input id="cEmpty" type="number" value="15"></label>
+        <input id="cEmpty" type="number"></label>
       <label>Jarak gelas penuh (cm), samakan dengan FULL_DISTANCE_CM
-        <input id="cFull" type="number" value="5"></label>
+        <input id="cFull" type="number"></label>
       <button class="mode" id="btnConnect">Simpan &amp; Sambungkan</button>
     </div>
   </details>
@@ -105,16 +104,24 @@
 
 <script>
 const $ = id => document.getElementById(id);
+
+// Password SENGAJA kosong (repo public). Isi lewat form, tersimpan di browser.
 const DEFAULTS = {
-  url:'wss://broker.emqx.io:8084/mqtt', base:'seno/dispenser01',
-  user:'', pass:'', empty:15, full:5
+  url:   'wss://yac20e93.ala.asia-southeast1.emqxsl.com:8084/mqtt',
+  base:  'seno/dispenser01',
+  user:  'dasboard',
+  pass:  '',
+  empty: 15,
+  full:  5
 };
 
-let cfg = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('dispCfg') || '{}'));
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem('dispCfg') || '{}'); } catch (e) {}
+let cfg = Object.assign({}, DEFAULTS, saved);
 let client = null;
 
 function loadForm() {
-  $('cUrl').value = cfg.url; $('cBase').value = cfg.base;
+  $('cUrl').value = cfg.url;   $('cBase').value = cfg.base;
   $('cUser').value = cfg.user; $('cPass').value = cfg.pass;
   $('cEmpty').value = cfg.empty; $('cFull').value = cfg.full;
 }
@@ -152,17 +159,22 @@ function render(s) {
   }
   $('fill').style.width = pct + '%';
   $('fill').className = 'fill' + (s.full ? ' full' : '');
-  $('fullNote').textContent = s.full ? '⚠ Gelas penuh, pompa dikunci. Angkat gelas untuk reset.' : '';
+  $('fullNote').textContent = s.full
+    ? '⚠ Gelas penuh, pompa dikunci. Angkat gelas untuk reset.' : '';
 }
 
 function connect() {
   if (client) client.end(true);
+
   const base = cfg.base;
   const opts = {
     clientId: 'dash-' + Math.random().toString(16).slice(2, 10),
-    reconnectPeriod: 3000, clean: true
+    username: cfg.user,
+    password: cfg.pass,
+    reconnectPeriod: 3000,
+    connectTimeout: 10000,
+    clean: true
   };
-  if (cfg.user) { opts.username = cfg.user; opts.password = cfg.pass; }
 
   setBadge($('bBroker'), 'Broker: menyambung...', null);
   client = mqtt.connect(cfg.url, opts);
@@ -170,7 +182,8 @@ function connect() {
   client.on('connect', () => {
     setBadge($('bBroker'), 'Broker: terhubung', true);
     log('Terhubung ke broker');
-    client.subscribe([base + '/status', base + '/online'], { qos:1 });
+    client.subscribe(base + '/status', { qos:1 });
+    client.subscribe(base + '/online', { qos:1 });
   });
   client.on('reconnect', () => setBadge($('bBroker'), 'Broker: menyambung ulang...', null));
   client.on('close', () => setBadge($('bBroker'), 'Broker: terputus', false));
@@ -201,17 +214,27 @@ $('btnManual').onclick = () => send('MANUAL');
 
 $('btnConnect').onclick = () => {
   cfg = {
-    url: $('cUrl').value.trim(), base: $('cBase').value.trim().replace(/\/$/, ''),
-    user: $('cUser').value, pass: $('cPass').value,
-    empty: Number($('cEmpty').value), full: Number($('cFull').value)
+    url:  $('cUrl').value.trim(),
+    base: $('cBase').value.trim().replace(/\/$/, ''),
+    user: $('cUser').value.trim(),
+    pass: $('cPass').value,
+    empty: Number($('cEmpty').value),
+    full:  Number($('cFull').value)
   };
-  localStorage.setItem('dispCfg', JSON.stringify(cfg));
+  try { localStorage.setItem('dispCfg', JSON.stringify(cfg)); } catch (e) {}
   connect();
 };
 
 loadForm();
 setBadge($('bDevice'), 'Perangkat: menunggu...', null);
-connect();
+
+if (!cfg.pass) {
+  $('cfgBox').open = true;
+  setBadge($('bBroker'), 'Broker: isi password dulu', false);
+  log('Isi password user "' + cfg.user + '" di Pengaturan koneksi, lalu klik Simpan & Sambungkan.');
+} else {
+  connect();
+}
 </script>
 </body>
 </html>
