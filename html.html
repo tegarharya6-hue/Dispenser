@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard Dispenser IoT</title>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+  :root {
+    --bg:#f3f6fa; --card:#fff; --text:#172033; --muted:#6b7688;
+    --ok:#16864a; --bad:#c83232; --warn:#d98a00; --blue:#2563eb; --line:#e3e8ef;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1624; --card:#182235; --text:#e8edf5; --muted:#93a0b5; --line:#263349; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px system-ui,Arial,sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { max-width:760px; margin:0 auto; padding:20px 16px 40px; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  h1 { font-size:22px; margin:0; }
+  .badges { display:flex; gap:8px; flex-wrap:wrap; }
+  .badge { padding:6px 12px; border-radius:999px; font-size:13px; font-weight:600; color:#fff; background:var(--muted); }
+  .badge.ok { background:var(--ok); } .badge.bad { background:var(--bad); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-top:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  .label { color:var(--muted); font-size:13px; }
+  .value { font-size:24px; font-weight:700; margin-top:4px; }
+  .value.ok { color:var(--ok); } .value.bad { color:var(--bad); } .value.warn { color:var(--warn); }
+  .level { margin-top:16px; }
+  .bar { height:26px; background:var(--line); border-radius:13px; overflow:hidden; margin-top:10px; }
+  .fill { height:100%; width:0; background:var(--blue); transition:width .4s, background .4s; }
+  .fill.full { background:var(--bad); }
+  .controls { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+  button { padding:12px 18px; border:0; border-radius:10px; font-size:16px; font-weight:600; cursor:pointer; color:#fff; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .start { background:var(--ok); } .stop { background:var(--bad); }
+  .mode { background:var(--blue); } .mode.off { background:var(--muted); }
+  .note { color:var(--muted); font-size:13px; margin-top:10px; }
+  #log { height:130px; overflow:auto; font:12px ui-monospace,monospace; color:var(--muted); margin-top:8px; white-space:pre-wrap; }
+  details { margin-top:16px; }
+  summary { cursor:pointer; color:var(--muted); }
+  .cfg { display:grid; gap:8px; margin-top:10px; }
+  .cfg input { padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); width:100%; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>💧 Dashboard Dispenser IoT</h1>
+    <div class="badges">
+      <span id="bBroker" class="badge">Broker: ...</span>
+      <span id="bDevice" class="badge">Perangkat: ...</span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card"><div class="label">Gelas</div><div class="value" id="cup">-</div></div>
+    <div class="card"><div class="label">Pompa / LED</div><div class="value" id="led">-</div></div>
+    <div class="card"><div class="label">Mode</div><div class="value" id="mode">-</div></div>
+    <div class="card"><div class="label">Sinyal Wi-Fi</div><div class="value" id="rssi">-</div></div>
+  </div>
+
+  <div class="card level">
+    <div class="label">Level air dalam gelas</div>
+    <div class="value" id="dist">- cm</div>
+    <div class="bar"><div class="fill" id="fill"></div></div>
+    <div class="note" id="fullNote"></div>
+  </div>
+
+  <div class="card level">
+    <div class="label">Kontrol</div>
+    <div class="controls">
+      <button class="start" id="btnStart">▶ Mulai</button>
+      <button class="stop" id="btnStop">■ Berhenti</button>
+      <button class="mode" id="btnAuto">Mode Otomatis</button>
+      <button class="mode off" id="btnManual">Mode Manual</button>
+    </div>
+    <div class="note">Perintah Mulai tetap butuh gelas terdeteksi dan sensor jarak valid (pengaman di ESP32).</div>
+  </div>
+
+  <div class="card level">
+    <div class="label">Log</div>
+    <div id="log"></div>
+  </div>
+
+  <details>
+    <summary>Pengaturan koneksi</summary>
+    <div class="cfg">
+      <label>Broker URL (WebSocket Secure)
+        <input id="cUrl" value="wss://broker.emqx.io:8084/mqtt"></label>
+      <label>Topic base (harus sama dengan di ESP32)
+        <input id="cBase" value="seno/dispenser01"></label>
+      <label>Username (opsional)
+        <input id="cUser"></label>
+      <label>Password (opsional)
+        <input id="cPass" type="password"></label>
+      <label>Jarak gelas kosong (cm), untuk hitung bar level
+        <input id="cEmpty" type="number" value="15"></label>
+      <label>Jarak gelas penuh (cm), samakan dengan FULL_DISTANCE_CM
+        <input id="cFull" type="number" value="5"></label>
+      <button class="mode" id="btnConnect">Simpan &amp; Sambungkan</button>
+    </div>
+  </details>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const DEFAULTS = {
+  url:'wss://broker.emqx.io:8084/mqtt', base:'seno/dispenser01',
+  user:'', pass:'', empty:15, full:5
+};
+
+let cfg = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('dispCfg') || '{}'));
+let client = null;
+
+function loadForm() {
+  $('cUrl').value = cfg.url; $('cBase').value = cfg.base;
+  $('cUser').value = cfg.user; $('cPass').value = cfg.pass;
+  $('cEmpty').value = cfg.empty; $('cFull').value = cfg.full;
+}
+
+function log(msg) {
+  const t = new Date().toLocaleTimeString('id-ID');
+  $('log').textContent += `[${t}] ${msg}\n`;
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+function setBadge(el, text, ok) {
+  el.textContent = text;
+  el.className = 'badge ' + (ok === true ? 'ok' : ok === false ? 'bad' : '');
+}
+
+function setVal(id, text, cls) {
+  const el = $(id);
+  el.textContent = text;
+  el.className = 'value ' + (cls || '');
+}
+
+function render(s) {
+  setVal('cup', s.cup ? 'Terdeteksi' : 'Tidak ada', s.cup ? 'ok' : '');
+  setVal('led', s.led ? 'Menyala' : 'Mati', s.led ? 'ok' : '');
+  setVal('mode', s.auto ? 'Otomatis' : 'Manual');
+  setVal('rssi', s.rssi + ' dBm');
+
+  const valid = s.distance > 0;
+  $('dist').textContent = valid ? s.distance.toFixed(1) + ' cm' : 'Tidak valid';
+
+  let pct = 0;
+  if (valid) {
+    const e = Number(cfg.empty), f = Number(cfg.full);
+    pct = Math.max(0, Math.min(100, (e - s.distance) / (e - f) * 100));
+  }
+  $('fill').style.width = pct + '%';
+  $('fill').className = 'fill' + (s.full ? ' full' : '');
+  $('fullNote').textContent = s.full ? '⚠ Gelas penuh, pompa dikunci. Angkat gelas untuk reset.' : '';
+}
+
+function connect() {
+  if (client) client.end(true);
+  const base = cfg.base;
+  const opts = {
+    clientId: 'dash-' + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 3000, clean: true
+  };
+  if (cfg.user) { opts.username = cfg.user; opts.password = cfg.pass; }
+
+  setBadge($('bBroker'), 'Broker: menyambung...', null);
+  client = mqtt.connect(cfg.url, opts);
+
+  client.on('connect', () => {
+    setBadge($('bBroker'), 'Broker: terhubung', true);
+    log('Terhubung ke broker');
+    client.subscribe([base + '/status', base + '/online'], { qos:1 });
+  });
+  client.on('reconnect', () => setBadge($('bBroker'), 'Broker: menyambung ulang...', null));
+  client.on('close', () => setBadge($('bBroker'), 'Broker: terputus', false));
+  client.on('error', e => log('Error: ' + e.message));
+
+  client.on('message', (topic, payload) => {
+    const text = payload.toString();
+    if (topic.endsWith('/online')) {
+      const on = text === 'online';
+      setBadge($('bDevice'), 'Perangkat: ' + (on ? 'online' : 'offline'), on);
+      log('Perangkat ' + text);
+    } else if (topic.endsWith('/status')) {
+      try { render(JSON.parse(text)); } catch (e) { log('JSON tidak valid'); }
+    }
+  });
+}
+
+function send(cmd) {
+  if (!client || !client.connected) { log('Belum terhubung ke broker'); return; }
+  client.publish(cfg.base + '/cmd', cmd, { qos:1 });
+  log('Kirim perintah: ' + cmd);
+}
+
+$('btnStart').onclick  = () => send('START');
+$('btnStop').onclick   = () => send('STOP');
+$('btnAuto').onclick   = () => send('AUTO');
+$('btnManual').onclick = () => send('MANUAL');
+
+$('btnConnect').onclick = () => {
+  cfg = {
+    url: $('cUrl').value.trim(), base: $('cBase').value.trim().replace(/\/$/, ''),
+    user: $('cUser').value, pass: $('cPass').value,
+    empty: Number($('cEmpty').value), full: Number($('cFull').value)
+  };
+  localStorage.setItem('dispCfg', JSON.stringify(cfg));
+  connect();
+};
+
+loadForm();
+setBadge($('bDevice'), 'Perangkat: menunggu...', null);
+connect();
+</script>
+</body>
+</html>
